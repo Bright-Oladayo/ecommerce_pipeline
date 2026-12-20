@@ -1,84 +1,80 @@
 import json
+import os
 import random
 import time
 import uuid
 from datetime import datetime, timezone
 from confluent_kafka import Producer
 
-BOOTSTRAP_SERVERS = "localhost:9092"
-TOPIC = "ecommerce_events"
-
-PRODUCTS = [
-    {"product_id": "prd-101", "category": "audio", "price": 129.00},
-    {"product_id": "prd-102", "category": "accessories", "price": 24.50},
-    {"product_id": "prd-103", "category": "home", "price": 59.99},
-    {"product_id": "prd-104", "category": "electronics", "price": 249.00},
-]
-EVENT_TYPES = ["page_view", "add_to_cart", "order_completed"]
+BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+TOPIC = os.getenv("KAFKA_TOPIC", "ecommerce_events")
+INTERVAL_MIN = float(os.getenv("PRODUCER_INTERVAL_MIN", "0.5"))
+INTERVAL_MAX = float(os.getenv("PRODUCER_INTERVAL_MAX", "1.0"))
 
 
 def delivery_report(err, msg):
     if err is not None:
         print(f"Delivery failed: {err}")
-    else:
-        print(
-            f"Sent to {msg.topic()} [partition {msg.partition()}] "
-            f"@ offset {msg.offset()}: {msg.key().decode('utf-8')}"
-        )
 
 
 def build_valid_event():
-    product = random.choice(PRODUCTS)
+    event_type = random.choice(["view", "cart", "purchase"])
+    amount = round(random.uniform(9.99, 299.99), 2) if event_type == "purchase" else None
     return {
         "event_id": str(uuid.uuid4()),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "user_id": f"user-{random.randint(1, 25)}",
-        "event_type": random.choice(EVENT_TYPES),
-        "product_id": product["product_id"],
-        "category": product["category"],
-        "price": product["price"],
-        "quantity": random.randint(1, 3),
-        "currency": "USD",
+        "user_id": random.randint(1000, 9999),
+        "event_type": event_type,
+        "amount": amount,
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
 
 def build_malformed_event():
-    # Intentionally bad record: negative quantity or missing price
-    choice = random.choice(["bad_qty", "missing_price", "bad_json"])
-    if choice == "bad_json":
+    kind = random.choice(["missing_user", "negative_amount", "bad_json"])
+    if kind == "bad_json":
         return "{not-valid-json"
     event = build_valid_event()
-    if choice == "bad_qty":
-        event["quantity"] = -2
-    elif choice == "missing_price":
-        del event["price"]
+    if kind == "missing_user":
+        del event["user_id"]
+    elif kind == "negative_amount":
+        event["event_type"] = "purchase"
+        event["amount"] = -15.50
     return json.dumps(event)
 
 
 def main():
     producer = Producer({"bootstrap.servers": BOOTSTRAP_SERVERS})
-    total_events = 40
+    count = 0
 
-    for i in range(total_events):
-        # ~5% malformed records (2 out of 40)
-        if i % 20 == 0:
-            payload = build_malformed_event()
-            key = f"bad-{i}"
-        else:
-            payload = json.dumps(build_valid_event())
-            key = f"good-{i}"
+    print(f"Producing to {TOPIC} via {BOOTSTRAP_SERVERS}...")
+    try:
+        while True:
+            count += 1
+            if random.random() < 0.05:
+                payload = build_malformed_event()
+                key = f"bad-{count}"
+            else:
+                payload = json.dumps(build_valid_event())
+                key = f"good-{count}"
 
-        producer.produce(
-            topic=TOPIC,
-            key=key.encode("utf-8"),
-            value=payload.encode("utf-8"),
-            callback=delivery_report,
-        )
-        producer.poll(0)
-        time.sleep(0.05)
+            producer.produce(
+                topic=TOPIC,
+                key=key.encode("utf-8"),
+                value=payload.encode("utf-8"),
+                callback=delivery_report,
+            )
+            producer.poll(0)
 
-    producer.flush()
-    print("Finished producing events.")
+            if count % 10 == 0:
+                producer.flush()
+                print(f"Sent {count} events")
+
+            time.sleep(random.uniform(INTERVAL_MIN, INTERVAL_MAX))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        producer.flush()
+        print(f"Stopped after {count} events.")
 
 
 if __name__ == "__main__":

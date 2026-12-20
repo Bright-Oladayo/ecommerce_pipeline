@@ -34,5 +34,35 @@ services:
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
     depends_on:
       kafka:
-        condition: service_healthy      
+        condition: service_healthy
 
+  producer:
+    build: .
+    container_name: ecommerce-producer
+    environment:
+      PYTHONUNBUFFERED: "1"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: ecommerce_events
+    command: ["python", "producer.py"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  consumer:
+    build: .
+    container_name: ecommerce-consumer
+    environment:
+      PYTHONUNBUFFERED: "1"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: ecommerce_events
+      OUTPUT_DIR: /app/output
+      LOG_DIR: /app/logs
+      BATCH_SIZE: "50"
+      BATCH_SECONDS: "30"
+    volumes:
+      - ./output:/app/output
+      - ./logs:/app/logs
+    command: ["python", "consumer.py"]
+    depends_on:
+      kafka:
+        condition: service_healthy
